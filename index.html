@@ -27,6 +27,17 @@ li.done span{text-decoration:line-through;color:#6e6e73}
 #msg{color:#b00020;min-height:1.4em;margin:0 0 8px}
 #empty{color:#6e6e73}
 [hidden]{display:none!important}
+body{padding-bottom:calc(env(safe-area-inset-bottom) + 90px)}
+.card{background:#fff;border-radius:16px;padding:14px;margin-bottom:10px;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.card small{display:block;color:#6e6e73;font-size:13px}
+.card b{overflow-wrap:anywhere}
+.card em{font-style:normal;font-weight:600;color:#c2255c;text-align:right}
+h2{font-size:22px}
+#dform{flex-direction:column}
+select{height:48px;border:0;border-radius:14px;padding:0 14px;font:inherit;background:#fff}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:space-around;background:#fff;padding:4px 0 env(safe-area-inset-bottom)}
+nav button{background:none;color:#6e6e73;font-size:13px}
+nav button[aria-current]{color:#0066cc}
 </style>
 </head>
 <body>
@@ -41,6 +52,29 @@ li.done span{text-decoration:line-through;color:#6e6e73}
     </form>
   </section>
   <section id="app" hidden>
+    <div id="v-start">
+      <h1>Hallo</h1>
+      <div id="together"></div>
+      <div id="next"></div>
+      <div class="card"><span><b>Einkaufsliste</b><small id="open"></small></span></div>
+      <button class="plain" id="logout">Abmelden</button>
+    </div>
+    <div id="v-days" hidden>
+      <h1>Unsere Tage</h1>
+      <div id="days"></div>
+      <h2>Neuer Eintrag</h2>
+      <form id="dform">
+        <input id="dtitle" placeholder="Überschrift, z. B. Urlaub" aria-label="Überschrift" maxlength="100" required>
+        <input id="dday" type="date" aria-label="Datum" required>
+        <select id="dkind" aria-label="Art">
+          <option value="once">Countdown (einmalig)</option>
+          <option value="yearly">Jährlich, z. B. Hochzeitstag</option>
+          <option value="since">Zusammen seit</option>
+        </select>
+        <button>Speichern</button>
+      </form>
+    </div>
+    <div id="v-shop" hidden>
     <h1>Einkaufsliste</h1>
     <form id="add">
       <input id="title" placeholder="Was fehlt?" aria-label="Neuer Artikel" maxlength="200" enterkeyhint="done" required>
@@ -49,7 +83,12 @@ li.done span{text-decoration:line-through;color:#6e6e73}
     <p id="empty" hidden>Die Liste ist leer. Trag oben den ersten Artikel ein.</p>
     <ul id="list"></ul>
     <button class="plain" id="clear">Erledigte löschen</button>
-    <button class="plain" id="logout">Abmelden</button>
+    </div>
+    <nav>
+      <button data-v="start" aria-current="page">Start</button>
+      <button data-v="days">Tage</button>
+      <button data-v="shop">Einkauf</button>
+    </nav>
   </section>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
@@ -74,6 +113,7 @@ async function load() {
   say();
   $('empty').hidden = data.length > 0;
   $('list').replaceChildren(...data.map(row));
+  $('open').textContent = data.filter(i => !i.done).length + ' offen';
 }
 
 function row(item) {
@@ -111,14 +151,93 @@ function show(session) {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, load)
       .subscribe();
     load();
+    days = db.channel('tage')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'dates' }, loadDays)
+      .subscribe();
+    loadDays();
   }
   if (!session) {
+    if (days) db.removeChannel(days);
+    days = null;
+    ['together', 'next', 'days'].forEach(id => $(id).replaceChildren());
     if (channel) db.removeChannel(channel);
     channel = null;
     run++;
     $('list').replaceChildren();
   }
 }
+
+let days = null;
+const DAY = 86400000;
+function info(d) {
+  const [y, m, t] = d.day.split('-').map(Number);
+  const now = new Date();
+  const today = Date.UTC(now.getFullYear(), now.getMonth(), now.getDate());
+  let target = Date.UTC(y, m - 1, t);
+  const since = Math.round((today - target) / DAY);
+  if (d.kind !== 'once') {
+    for (let year = now.getFullYear(); target < today || target <= Date.UTC(y, m - 1, t) && d.kind === 'since'; year++) {
+      target = Date.UTC(year, m - 1, t);
+    }
+  }
+  return { ...d, since, left: Math.round((target - today) / DAY) };
+}
+const when = n => n === 0 ? 'heute' : n === 1 ? 'morgen' : n < 0 ? 'vorbei' : 'in ' + n + ' Tagen';
+
+function card(title, sub, value, onDelete) {
+  const el = document.createElement('div');
+  el.className = 'card';
+  const left = document.createElement('span');
+  const b = document.createElement('b');
+  b.textContent = title;
+  const small = document.createElement('small');
+  small.textContent = sub;
+  left.append(b, small);
+  const em = document.createElement('em');
+  em.textContent = value;
+  el.append(left, em);
+  if (onDelete) {
+    const x = document.createElement('button');
+    x.className = 'plain';
+    x.textContent = 'Löschen';
+    x.onclick = onDelete;
+    el.append(x);
+  }
+  return el;
+}
+
+async function loadDays() {
+  const { data, error } = await db.from('dates').select('id,title,day,kind');
+  if (!days) return;
+  if (error) return say('Tage konnten nicht geladen werden: ' + error.message);
+  const all = data.map(info).sort((a, b) => (a.left < 0) - (b.left < 0) || a.left - b.left);
+  const date = d => d.day.split('-').reverse().join('.');
+  $('days').replaceChildren(...all.map(d => card(d.title, date(d), when(d.left), async () => {
+    if (!confirm(d.title + ' löschen?')) return;
+    await change(db.from('dates').delete().eq('id', d.id));
+    loadDays();
+  })));
+  $('together').replaceChildren(...all.filter(d => d.kind === 'since').map(d =>
+    card(d.since + ' Tage', d.title, 'Jahrestag ' + when(d.left))));
+  $('next').replaceChildren(...all.filter(d => d.kind !== 'since' && d.left >= 0).slice(0, 3)
+    .map(d => card(d.title, date(d), when(d.left))));
+}
+
+$('dform').onsubmit = async e => {
+  e.preventDefault();
+  const ok = await change(db.from('dates').insert({
+    title: $('dtitle').value.trim(), day: $('dday').value, kind: $('dkind').value
+  }));
+  if (ok) { e.target.reset(); loadDays(); }
+};
+document.querySelectorAll('nav button').forEach(btn => btn.onclick = () => {
+  document.querySelectorAll('nav button').forEach(other => {
+    other.removeAttribute('aria-current');
+    $('v-' + other.dataset.v).hidden = other !== btn;
+  });
+  btn.setAttribute('aria-current', 'page');
+  scrollTo(0, 0);
+});
 
 db.auth.onAuthStateChange((_event, session) => setTimeout(() => show(session), 0));
 
@@ -146,7 +265,7 @@ $('clear').onclick = () => {
 };
 $('logout').onclick = () => db.auth.signOut();
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && channel) load();
+  if (!document.hidden && channel) { load(); loadDays(); }
 });
 </script>
 </body>
