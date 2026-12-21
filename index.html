@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="LinAPP">
+<meta name="robots" content="noindex">
+<title>LinAPP</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f2f7;color:#1d1d1f;font:17px -apple-system,sans-serif;
+  padding:calc(env(safe-area-inset-top) + 20px) 16px calc(env(safe-area-inset-bottom) + 24px)}
+main{max-width:480px;margin:auto}
+h1{font-size:32px;margin:0 0 16px}
+form{display:flex;gap:8px;margin-bottom:12px}
+#login{flex-direction:column}
+input:not([type=checkbox]){flex:1;min-width:0;height:48px;border:0;border-radius:14px;padding:0 14px;font:inherit;background:#fff}
+button{min-height:48px;border:0;border-radius:14px;padding:0 16px;font:600 17px -apple-system,sans-serif;background:#0066cc;color:#fff}
+button.plain{background:none;color:#0066cc;padding:0 8px}
+ul{list-style:none;margin:0;padding:0;background:#fff;border-radius:16px}
+li{display:flex;align-items:center;gap:12px;padding:4px 8px 4px 14px;border-bottom:1px solid #e5e5ea}
+li:last-child{border:0}
+li label{flex:1;display:flex;gap:12px;align-items:center;min-height:48px;overflow-wrap:anywhere}
+li input{width:24px;height:24px;flex:none}
+li.done span{text-decoration:line-through;color:#6e6e73}
+#msg{color:#b00020;min-height:1.4em;margin:0 0 8px}
+#empty{color:#6e6e73}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<main>
+  <p id="msg" role="alert"></p>
+  <section id="auth" hidden>
+    <h1>Anmelden</h1>
+    <form id="login">
+      <input id="email" type="email" placeholder="E-Mail" autocomplete="username" aria-label="E-Mail" required>
+      <input id="password" type="password" placeholder="Passwort" autocomplete="current-password" aria-label="Passwort" required>
+      <button>Anmelden</button>
+    </form>
+  </section>
+  <section id="app" hidden>
+    <h1>Einkaufsliste</h1>
+    <form id="add">
+      <input id="title" placeholder="Was fehlt?" aria-label="Neuer Artikel" maxlength="200" enterkeyhint="done" required>
+      <button>Hinzufügen</button>
+    </form>
+    <p id="empty" hidden>Die Liste ist leer. Trag oben den ersten Artikel ein.</p>
+    <ul id="list"></ul>
+    <button class="plain" id="clear">Erledigte löschen</button>
+    <button class="plain" id="logout">Abmelden</button>
+  </section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const say = text => { $('msg').textContent = text || ''; };
+if (!window.supabase) say('Keine Verbindung. Bitte Internet prüfen und neu laden.');
+
+const db = supabase.createClient(
+  'https://rmtxwtcshpucvcxdrgdw.supabase.co',
+  'sb_publishable_xYc2RnsB-IqcgniokwI3Rw_9m7wHZMY'
+);
+let channel = null;
+let run = 0;
+
+async function load() {
+  const current = ++run;
+  const { data, error } = await db.from('shopping_items')
+    .select('id,title,done').order('done').order('created_at');
+  if (current !== run) return;
+  if (error) return say('Liste konnte nicht geladen werden: ' + error.message);
+  say();
+  $('empty').hidden = data.length > 0;
+  $('list').replaceChildren(...data.map(row));
+}
+
+function row(item) {
+  const li = document.createElement('li');
+  li.className = item.done ? 'done' : '';
+  const label = document.createElement('label');
+  const box = document.createElement('input');
+  box.type = 'checkbox';
+  box.checked = item.done;
+  box.onchange = () => change(db.from('shopping_items').update({ done: box.checked }).eq('id', item.id));
+  const text = document.createElement('span');
+  text.textContent = item.title;
+  label.append(box, text);
+  const del = document.createElement('button');
+  del.className = 'plain';
+  del.textContent = 'Löschen';
+  del.setAttribute('aria-label', item.title + ' löschen');
+  del.onclick = () => change(db.from('shopping_items').delete().eq('id', item.id));
+  li.append(label, del);
+  return li;
+}
+
+async function change(query) {
+  const { error } = await query;
+  await load();
+  if (error) say('Nicht gespeichert: ' + error.message);
+  return !error;
+}
+
+function show(session) {
+  $('auth').hidden = !!session;
+  $('app').hidden = !session;
+  if (session && !channel) {
+    channel = db.channel('einkauf')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'shopping_items' }, load)
+      .subscribe();
+    load();
+  }
+  if (!session) {
+    if (channel) db.removeChannel(channel);
+    channel = null;
+    run++;
+    $('list').replaceChildren();
+  }
+}
+
+db.auth.onAuthStateChange((_event, session) => setTimeout(() => show(session), 0));
+
+$('login').onsubmit = async e => {
+  e.preventDefault();
+  say();
+  const { error } = await db.auth.signInWithPassword({
+    email: $('email').value.trim(), password: $('password').value
+  });
+  if (error) say('Anmeldung fehlgeschlagen: ' + error.message);
+  else $('password').value = '';
+};
+
+$('add').onsubmit = async e => {
+  e.preventDefault();
+  const title = $('title').value.trim();
+  if (!title) return;
+  $('title').value = '';
+  const ok = await change(db.from('shopping_items').insert({ title }));
+  if (!ok) $('title').value = title;
+};
+
+$('clear').onclick = () => {
+  change(db.from('shopping_items').delete().eq('done', true));
+};
+$('logout').onclick = () => db.auth.signOut();
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden && channel) load();
+});
+</script>
+</body>
+</html>
